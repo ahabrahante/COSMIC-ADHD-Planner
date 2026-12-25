@@ -145,6 +145,14 @@ pub fn view<'a>(
         }
     }
 
+    let notif_label = if settings.notifications_enabled { fl!("notifications-on") } else { fl!("notifications-off") };
+    let mut notif_row = widget::row::with_capacity(4).spacing(space_s).align_y(Alignment::Center);
+    notif_row = notif_row.push(widget::text::body(format!("{}:", fl!("notifications-label"))));
+    notif_row = notif_row.push(widget::button::standard(notif_label).on_press(Message::ToggleNotificationsEnabled));
+    notif_row = notif_row.push(widget::button::standard("10 min").on_press(Message::SetReminderMinutes(10)));
+    notif_row = notif_row.push(widget::button::standard("15 min").on_press(Message::SetReminderMinutes(15)));
+    col = col.push(notif_row);
+
     col = col.push(widget::text::caption(format!(
         "{}: {} min",
         fl!("reminder-label"),

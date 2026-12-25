@@ -9,8 +9,10 @@ use cosmic::iced::alignment::{Horizontal, Vertical};
 use cosmic::iced::{time, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, icon, menu, nav_bar};
+use chrono::TimeZone;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::Duration as StdDuration;
+use tokio::task::JoinHandle;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const APP_ICON: &[u8] = include_bytes!("../resources/icons/hicolor/scalable/apps/icon.svg");
@@ -37,9 +39,42 @@ pub struct AppModel {
     planning_timer_running: bool,
     planning_timer_done: bool,
     planning_time_draft: String,
+    reminder_handles: Vec<JoinHandle<()>>,
 }
 
 const PLANNING_SECONDS: u32 = 600;
+
+fn today_local_iso() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+fn seconds_until(today: &str, event_hhmm: &str, reminder_minutes: u8) -> Option<u64> {
+    // Compute using local datetime.
+    let (eh, em) = event_hhmm.split_once(':')?;
+    let eh: u32 = eh.parse().ok()?;
+    let em: u32 = em.parse().ok()?;
+    let date = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok()?;
+    let event_time = date.and_hms_opt(eh, em, 0)?;
+    let event_local = chrono::Local.from_local_datetime(&event_time).single()?;
+    let remind_at = event_local - chrono::Duration::minutes(reminder_minutes as i64);
+    let now = chrono::Local::now();
+    let delta = remind_at.timestamp() - now.timestamp();
+    if delta <= 0 { return None; }
+    Some(delta as u64)
+}
+
+fn send_notification(summary: &str, body: &str) {
+    let summary = summary.to_string();
+    let body = body.to_string();
+    // Best effort: desktop notifications may be disabled at system level.
+    let _ = std::thread::spawn(move || {
+        let _ = notify_rust::Notification::new()
+            .summary(&summary)
+            .body(&body)
+            .appname("ADHD Planner")
+            .show();
+    });
+}
 
 /// Messages emitted by the application and its widgets.
 #[derive(Debug, Clone)]
@@ -74,6 +109,8 @@ pub enum Message {
     PlanningTimerTick,
     PlanningTimeDraftChanged(String),
     SavePlanningTime,
+    ToggleNotificationsEnabled,
+    SetReminderMinutes(u8),
 }
 
 impl menu::Action for MenuAction {
@@ -155,9 +192,12 @@ impl cosmic::Application for AppModel {
             planning_timer_running: false,
             planning_timer_done: false,
             planning_time_draft: String::new(),
+            reminder_handles: Vec::new(),
         };
 
         app.planning_time_draft = app.data.settings.planning_time.clone();
+        app.planning_time_draft = app.data.settings.planning_time.clone();
+        app.reschedule_reminders();
         let command = app.update_title();
         (app, command)
     }
@@ -240,7 +280,7 @@ impl cosmic::Application for AppModel {
             .watch_config::<Config>(Self::APP_ID)
             .map(|update| Message::UpdateConfig(update.config))];
         if self.planning_timer_running {
-            subs.push(time::every(Duration::from_secs(1)).map(|_| Message::PlanningTimerTick));
+            subs.push(time::every(StdDuration::from_secs(1)).map(|_| Message::PlanningTimerTick));
         }
         Subscription::batch(subs)
     }
@@ -436,10 +476,21 @@ impl cosmic::Application for AppModel {
                     self.data.settings.planning_time = value.clone();
                     self.planning_time_draft = value;
                     self.persist();
+                    self.reschedule_reminders();
                     self.status = fl!("planning-time-saved");
                 } else {
                     self.status = fl!("invalid-time");
                 }
+            }
+            Message::ToggleNotificationsEnabled => {
+                self.data.settings.notifications_enabled = !self.data.settings.notifications_enabled;
+                self.persist();
+                self.reschedule_reminders();
+            }
+            Message::SetReminderMinutes(minutes) => {
+                self.data.settings.reminder_minutes_before = if minutes == 15 { 15 } else { 10 };
+                self.persist();
+                self.reschedule_reminders();
             }
             Message::ToggleContextPage(context_page) => {
                 if self.context_page == context_page {
@@ -490,43 +541,58 @@ impl AppModel {
                 self.status = fl!("save-error");
             }
         }
+        self.reschedule_reminders();
+    }
+
+    fn clear_reminder_handles(&mut self) {
+        for handle in self.reminder_handles.drain(..) {
+            handle.abort();
+        }
+    }
+
+    fn reschedule_reminders(&mut self) {
+        self.clear_reminder_handles();
+        if !self.data.settings.notifications_enabled {
+            return;
+        }
+
+        let today = today_iso();
+        let reminder_minutes = self.data.settings.reminder_minutes_before;
+
+        // Planning session reminder
+        if let Some(secs) = seconds_until(&today, &self.data.settings.planning_time, reminder_minutes) {
+            let summary = fl!("reminder-planning-title");
+            let body = format!("{} ({} min)", fl!("planning-session-block"), reminder_minutes);
+            let handle = tokio::spawn(async move {
+                tokio::time::sleep(StdDuration::from_secs(secs)).await;
+                send_notification(&summary, &body);
+            });
+            self.reminder_handles.push(handle);
+        }
+
+        // Task reminders
+        for task in self.data.tasks.iter() {
+            if task.is_done { continue; }
+            if task.selected_for_date.as_deref() != Some(today.as_str()) { continue; }
+            let Some(start) = task.planned_start.as_deref() else { continue; };
+            let Some(secs) = seconds_until(&today, start, reminder_minutes) else { continue; };
+            let summary = fl!("reminder-task-title");
+            let body = format!("{} min: {}", reminder_minutes, task.title);
+            let handle = tokio::spawn(async move {
+                tokio::time::sleep(StdDuration::from_secs(secs)).await;
+                send_notification(&summary, &body);
+            });
+            self.reminder_handles.push(handle);
+        }
     }
 }
 
 fn now_iso() -> String {
-    // RFC3339-like local-ish timestamp without extra deps; good enough for MVP local storage.
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    // Convert unix seconds to UTC components (simple, no chrono dep).
-    let days = (secs / 86_400) as i64;
-    let sod = (secs % 86_400) as i64;
-    let (year, month, day) = civil_from_days(days);
-    let hour = sod / 3600;
-    let min = (sod % 3600) / 60;
-    let sec = sod % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
+    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 fn today_iso() -> String {
-    now_iso()[0..10].to_string()
-}
-
-// Howard Hinnant civil_from_days algorithm (public domain).
-fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    (year, m, d)
+    today_local_iso()
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
