@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Adhd Planner
+Comment=Local ADHD daily planner for COSMIC desktop
+Type=Application
+Icon=dev.ahabrahante.AdhdPlanner
+Exec=adhd-planner %F
+Terminal=false
+StartupNotify=true
+Categories=COSMIC
+Keywords=COSMIC
+MimeType=
