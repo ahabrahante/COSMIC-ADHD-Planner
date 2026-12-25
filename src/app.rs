@@ -6,10 +6,11 @@ use crate::model::storage::{self, DataFile};
 use crate::model::task::Task as TodoTask;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::alignment::{Horizontal, Vertical};
-use cosmic::iced::{Length, Subscription};
+use cosmic::iced::{time, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, icon, menu, nav_bar};
 use std::collections::HashMap;
+use std::time::Duration;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const APP_ICON: &[u8] = include_bytes!("../resources/icons/hicolor/scalable/apps/icon.svg");
@@ -32,7 +33,13 @@ pub struct AppModel {
     planning_id: Option<String>,
     planning_start: String,
     planning_end: String,
+    planning_timer_seconds_left: u32,
+    planning_timer_running: bool,
+    planning_timer_done: bool,
+    planning_time_draft: String,
 }
+
+const PLANNING_SECONDS: u32 = 600;
 
 /// Messages emitted by the application and its widgets.
 #[derive(Debug, Clone)]
@@ -59,6 +66,14 @@ pub enum Message {
     SavePlan,
     CancelPlan,
     ClearPlan(String),
+    PlanningTimerStart,
+    PlanningTimerPause,
+    PlanningTimerResume,
+    PlanningTimerReset,
+    PlanningTimerFinish,
+    PlanningTimerTick,
+    PlanningTimeDraftChanged(String),
+    SavePlanningTime,
 }
 
 impl menu::Action for MenuAction {
@@ -136,8 +151,13 @@ impl cosmic::Application for AppModel {
             planning_id: None,
             planning_start: String::new(),
             planning_end: String::new(),
+            planning_timer_seconds_left: PLANNING_SECONDS,
+            planning_timer_running: false,
+            planning_timer_done: false,
+            planning_time_draft: String::new(),
         };
 
+        app.planning_time_draft = app.data.settings.planning_time.clone();
         let command = app.update_title();
         (app, command)
     }
@@ -185,7 +205,16 @@ impl cosmic::Application for AppModel {
                 &self.planning_start,
                 &self.planning_end,
             ),
-            Page::Planner => crate::pages::planner::view(&self.data.tasks, &self.data.settings, today_iso().as_str()),
+            Page::Planner => crate::pages::planner::view(
+                &self.data.tasks,
+                &self.data.settings,
+                today_iso().as_str(),
+                self.planning_timer_seconds_left,
+                self.planning_timer_running,
+                self.planning_timer_done,
+                &self.status,
+                &self.planning_time_draft,
+            ),
         };
 
         let mut col = widget::column::with_capacity(2).spacing(cosmic::theme::spacing().space_s);
@@ -206,10 +235,14 @@ impl cosmic::Application for AppModel {
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
-        Subscription::batch(vec![self
+        let mut subs = vec![self
             .core()
             .watch_config::<Config>(Self::APP_ID)
-            .map(|update| Message::UpdateConfig(update.config))])
+            .map(|update| Message::UpdateConfig(update.config))];
+        if self.planning_timer_running {
+            subs.push(time::every(Duration::from_secs(1)).map(|_| Message::PlanningTimerTick));
+        }
+        Subscription::batch(subs)
     }
 
     fn update(&mut self, message: Self::Message) -> cosmic::Task<cosmic::Action<Self::Message>> {
@@ -356,6 +389,56 @@ impl cosmic::Application for AppModel {
                     self.planning_id = None;
                     self.planning_start.clear();
                     self.planning_end.clear();
+                }
+            }
+            Message::PlanningTimerStart => {
+                self.planning_timer_seconds_left = PLANNING_SECONDS;
+                self.planning_timer_running = true;
+                self.planning_timer_done = false;
+                self.status.clear();
+            }
+            Message::PlanningTimerPause => {
+                self.planning_timer_running = false;
+            }
+            Message::PlanningTimerResume => {
+                if self.planning_timer_seconds_left > 0 {
+                    self.planning_timer_running = true;
+                    self.planning_timer_done = false;
+                }
+            }
+            Message::PlanningTimerReset => {
+                self.planning_timer_seconds_left = PLANNING_SECONDS;
+                self.planning_timer_running = false;
+                self.planning_timer_done = false;
+            }
+            Message::PlanningTimerFinish => {
+                self.planning_timer_running = false;
+                self.planning_timer_done = true;
+                self.planning_timer_seconds_left = 0;
+                self.status = fl!("planning-timer-finished");
+            }
+            Message::PlanningTimerTick => {
+                if self.planning_timer_running && self.planning_timer_seconds_left > 0 {
+                    self.planning_timer_seconds_left -= 1;
+                    if self.planning_timer_seconds_left == 0 {
+                        self.planning_timer_running = false;
+                        self.planning_timer_done = true;
+                        self.status = fl!("planning-timer-finished");
+                    }
+                }
+            }
+            Message::PlanningTimeDraftChanged(value) => {
+                self.planning_time_draft = value;
+            }
+            Message::SavePlanningTime => {
+                let value = self.planning_time_draft.trim().to_string();
+                if crate::model::settings::is_hhmm(&value) {
+                    self.data.settings.planning_time = value.clone();
+                    self.planning_time_draft = value;
+                    self.persist();
+                    self.status = fl!("planning-time-saved");
+                } else {
+                    self.status = fl!("invalid-time");
                 }
             }
             Message::ToggleContextPage(context_page) => {

@@ -8,15 +8,99 @@ use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
 use cosmic::widget;
 
-pub fn view<'a>(tasks: &'a [Task], settings: &'a Settings, today: &str) -> Element<'a, Message> {
+pub fn view<'a>(
+    tasks: &'a [Task],
+    settings: &'a Settings,
+    today: &str,
+    timer_seconds_left: u32,
+    timer_running: bool,
+    timer_done: bool,
+    status: &'a str,
+    planning_time_draft: &'a str,
+) -> Element<'a, Message> {
     let space_m = cosmic::theme::spacing().space_m;
     let space_s = cosmic::theme::spacing().space_s;
 
-    let mut col = widget::column::with_capacity(10)
+    let mut col = widget::column::with_capacity(14)
         .spacing(space_m)
         .width(Length::Fill);
 
     col = col.push(widget::text::title1(fl!("planner-title")));
+
+    // Planning session (10 minutes)
+    col = col.push(widget::text::title3(fl!("planning-session-title")));
+    col = col.push(widget::text::body(format!(
+        "{} {} · {} {}",
+        fl!("planning-time-label"),
+        settings.planning_time,
+        fl!("session-length-label"),
+        "10:00"
+    )));
+
+    let time_row = widget::row::with_capacity(3)
+        .spacing(space_s)
+        .align_y(Alignment::Center)
+        .push(widget::text::body(fl!("set-planning-time-label")))
+        .push(
+            widget::text_input("HH:MM", planning_time_draft)
+                .on_input(Message::PlanningTimeDraftChanged)
+                .on_submit(|_| Message::SavePlanningTime)
+                .width(Length::Fixed(110.0)),
+        )
+        .push(widget::button::standard(fl!("save")).on_press(Message::SavePlanningTime));
+    col = col.push(time_row);
+
+    let mins = timer_seconds_left / 60;
+    let secs = timer_seconds_left % 60;
+    let timer_text = format!("{:02}:{:02}", mins, secs);
+    let timer_state = if timer_done {
+        fl!("timer-done")
+    } else if timer_running {
+        fl!("timer-running")
+    } else {
+        fl!("timer-paused")
+    };
+    col = col.push(widget::text::title2(format!("{}  ({})", timer_text, timer_state)));
+
+    let mut controls = widget::row::with_capacity(5).spacing(space_s).align_y(Alignment::Center);
+    if !timer_running && timer_seconds_left == 600 && !timer_done {
+        controls = controls.push(widget::button::suggested(fl!("timer-start")).on_press(Message::PlanningTimerStart));
+    } else if timer_running {
+        controls = controls.push(widget::button::standard(fl!("timer-pause")).on_press(Message::PlanningTimerPause));
+        controls = controls.push(widget::button::standard(fl!("timer-finish")).on_press(Message::PlanningTimerFinish));
+    } else {
+        if timer_seconds_left > 0 && !timer_done {
+            controls = controls.push(widget::button::suggested(fl!("timer-resume")).on_press(Message::PlanningTimerResume));
+        }
+        if timer_seconds_left != 600 {
+            controls = controls.push(widget::button::standard(fl!("timer-reset")).on_press(Message::PlanningTimerReset));
+        }
+        if !timer_done && timer_seconds_left > 0 && timer_seconds_left != 600 {
+            controls = controls.push(widget::button::standard(fl!("timer-finish")).on_press(Message::PlanningTimerFinish));
+        }
+    }
+    col = col.push(controls);
+
+    if !status.is_empty() {
+        col = col.push(widget::text::caption(status));
+    }
+
+    col = col.push(widget::divider::horizontal::default());
+    col = col.push(widget::text::title3(fl!("planned-blocks-title")));
+
+    // Show planning session as a block in the day (10 minutes).
+    let planning_end = add_minutes_hhmm(&settings.planning_time, 10).unwrap_or_else(|| settings.planning_time.clone());
+    col = col.push(
+        widget::container(
+            widget::row::with_capacity(2)
+                .spacing(space_s)
+                .align_y(Alignment::Center)
+                .push(widget::text::body(format!("{}–{}", settings.planning_time, planning_end)))
+                .push(widget::text::body(fl!("planning-session-block")).width(Length::Fill)),
+        )
+        .padding([8, 0, 8, 0])
+        .width(Length::Fill),
+    );
 
     let mut planned: Vec<&Task> = tasks
         .iter()
@@ -62,14 +146,21 @@ pub fn view<'a>(tasks: &'a [Task], settings: &'a Settings, today: &str) -> Eleme
     }
 
     col = col.push(widget::text::caption(format!(
-        "{}: {} · {}: {} min",
-        fl!("planning-time-label"),
-        settings.planning_time,
+        "{}: {} min",
         fl!("reminder-label"),
         settings.reminder_minutes_before
     )));
 
     col.into()
+}
+
+fn add_minutes_hhmm(hhmm: &str, minutes: u32) -> Option<String> {
+    let (h, m) = hhmm.split_once(':')?;
+    let h: u32 = h.parse().ok()?;
+    let m: u32 = m.parse().ok()?;
+    if h > 23 || m > 59 { return None; }
+    let total = (h * 60 + m + minutes) % (24 * 60);
+    Some(format!("{:02}:{:02}", total / 60, total % 60))
 }
 
 fn planned_row<'a>(task: &'a Task, overlaps: bool) -> Element<'a, Message> {
