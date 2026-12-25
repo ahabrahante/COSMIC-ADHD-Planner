@@ -7,11 +7,18 @@ use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
 use cosmic::widget;
 
-pub fn view<'a>(tasks: &'a [Task], draft: &'a str) -> Element<'a, Message> {
+pub fn view<'a>(
+    tasks: &'a [Task],
+    draft: &'a str,
+    editing_id: Option<&'a str>,
+    editing_title: &'a str,
+    delete_confirm_id: Option<&'a str>,
+    show_done: bool,
+) -> Element<'a, Message> {
     let space_s = cosmic::theme::spacing().space_s;
     let space_m = cosmic::theme::spacing().space_m;
 
-    let mut col = widget::column::with_capacity(8)
+    let mut col = widget::column::with_capacity(12)
         .spacing(space_m)
         .width(Length::Fill);
 
@@ -29,13 +36,33 @@ pub fn view<'a>(tasks: &'a [Task], draft: &'a str) -> Element<'a, Message> {
     col = col.push(input_row);
 
     let pending: Vec<&Task> = tasks.iter().filter(|t| !t.is_done).collect();
-    let done_count = tasks.iter().filter(|t| t.is_done).count();
+    let done: Vec<&Task> = tasks.iter().filter(|t| t.is_done).collect();
 
     if pending.is_empty() {
         col = col.push(widget::text::body(fl!("integral-empty")));
     } else {
-        for task in pending {
-            col = col.push(task_row(task));
+        for task in pending.iter() {
+            col = col.push(task_row(task, editing_id, editing_title, delete_confirm_id));
+        }
+    }
+
+    let toggle_label = if show_done {
+        fl!("hide-done")
+    } else {
+        fl!("show-done")
+    };
+    col = col.push(
+        widget::button::text(format!("{toggle_label} ({})", done.len()))
+            .on_press(Message::ToggleShowDone),
+    );
+
+    if show_done {
+        if done.is_empty() {
+            col = col.push(widget::text::caption(fl!("no-done-tasks")));
+        } else {
+            for task in done.iter() {
+                col = col.push(task_row(task, editing_id, editing_title, delete_confirm_id));
+            }
         }
     }
 
@@ -44,32 +71,77 @@ pub fn view<'a>(tasks: &'a [Task], draft: &'a str) -> Element<'a, Message> {
         fl!("pending-count"),
         tasks.iter().filter(|t| !t.is_done).count(),
         fl!("done-count"),
-        done_count
+        tasks.iter().filter(|t| t.is_done).count()
     )));
 
     col.into()
 }
 
-fn task_row<'a>(task: &'a Task) -> Element<'a, Message> {
+fn task_row<'a>(
+    task: &'a Task,
+    editing_id: Option<&'a str>,
+    editing_title: &'a str,
+    delete_confirm_id: Option<&'a str>,
+) -> Element<'a, Message> {
     let space_s = cosmic::theme::spacing().space_s;
-    let mut row = widget::row::with_capacity(4)
+    let is_editing = editing_id == Some(task.id.as_str());
+    let is_confirming_delete = delete_confirm_id == Some(task.id.as_str());
+
+    let mut row = widget::row::with_capacity(6)
         .spacing(space_s)
         .align_y(Alignment::Center);
 
-    row = row.push(widget::text::body(&task.title).width(Length::Fill));
+    if is_editing {
+        row = row.push(
+            widget::text_input(fl!("edit-task-placeholder"), editing_title)
+                .on_input(Message::EditChanged)
+                .on_submit(|_| Message::SaveEdit)
+                .width(Length::Fill),
+        );
+        row = row.push(widget::button::suggested(fl!("save")).on_press(Message::SaveEdit));
+        row = row.push(widget::button::standard(fl!("cancel")).on_press(Message::CancelEdit));
+    } else {
+        let title = if task.is_done {
+            format!("✓ {}", task.title)
+        } else {
+            task.title.clone()
+        };
+        row = row.push(widget::text::body(title).width(Length::Fill));
 
-    if task.selected_for_date.is_some() {
-        row = row.push(widget::text::caption(fl!("selected-for-today")));
+        if task.selected_for_date.is_some() && !task.is_done {
+            row = row.push(widget::text::caption(fl!("selected-for-today")));
+        }
+
+        if !task.is_done {
+            row = row.push(
+                widget::button::standard(fl!("send-to-today"))
+                    .on_press(Message::SelectForToday(task.id.clone())),
+            );
+        }
+
+        row = row.push(
+            widget::button::standard(if task.is_done { fl!("mark-undone") } else { fl!("mark-done") })
+                .on_press(Message::ToggleDone(task.id.clone())),
+        );
+        row = row.push(
+            widget::button::standard(fl!("edit"))
+                .on_press(Message::StartEdit(task.id.clone())),
+        );
+
+        if is_confirming_delete {
+            row = row.push(widget::text::caption(fl!("confirm-delete")));
+            row = row.push(
+                widget::button::destructive(fl!("delete"))
+                    .on_press(Message::ConfirmDelete(task.id.clone())),
+            );
+            row = row.push(widget::button::standard(fl!("cancel")).on_press(Message::CancelDelete));
+        } else {
+            row = row.push(
+                widget::button::standard(fl!("delete"))
+                    .on_press(Message::RequestDelete(task.id.clone())),
+            );
+        }
     }
-
-    row = row.push(
-        widget::button::standard(fl!("send-to-today"))
-            .on_press(Message::SelectForToday(task.id.clone())),
-    );
-    row = row.push(
-        widget::button::standard(fl!("mark-done"))
-            .on_press(Message::ToggleDone(task.id.clone())),
-    );
 
     widget::container(row)
         .padding([8, 0, 8, 0])

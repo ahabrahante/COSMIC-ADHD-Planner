@@ -25,6 +25,10 @@ pub struct AppModel {
     data: DataFile,
     draft_title: String,
     status: String,
+    editing_id: Option<String>,
+    editing_title: String,
+    delete_confirm_id: Option<String>,
+    show_done: bool,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -38,6 +42,14 @@ pub enum Message {
     ToggleDone(String),
     SelectForToday(String),
     RemoveFromToday(String),
+    StartEdit(String),
+    EditChanged(String),
+    SaveEdit,
+    CancelEdit,
+    RequestDelete(String),
+    ConfirmDelete(String),
+    CancelDelete,
+    ToggleShowDone,
 }
 
 impl menu::Action for MenuAction {
@@ -108,6 +120,10 @@ impl cosmic::Application for AppModel {
             data: storage::load(),
             draft_title: String::new(),
             status: String::new(),
+            editing_id: None,
+            editing_title: String::new(),
+            delete_confirm_id: None,
+            show_done: false,
         };
 
         let command = app.update_title();
@@ -142,7 +158,14 @@ impl cosmic::Application for AppModel {
     fn view(&self) -> Element<'_, Self::Message> {
         let page = self.nav.active_data::<Page>().copied().unwrap_or(Page::Integral);
         let content: Element<_> = match page {
-            Page::Integral => crate::pages::integral::view(&self.data.tasks, &self.draft_title),
+            Page::Integral => crate::pages::integral::view(
+                &self.data.tasks,
+                &self.draft_title,
+                self.editing_id.as_deref(),
+                &self.editing_title,
+                self.delete_confirm_id.as_deref(),
+                self.show_done,
+            ),
             Page::Today => crate::pages::today::view(&self.data.tasks, today_iso().as_str()),
             Page::Planner => crate::pages::planner::view(&self.data.tasks, &self.data.settings),
         };
@@ -205,6 +228,55 @@ impl cosmic::Application for AppModel {
                     task.planned_end = None;
                     self.persist();
                 }
+            }
+            Message::StartEdit(id) => {
+                if let Some(task) = self.data.tasks.iter().find(|t| t.id == id) {
+                    self.editing_title = task.title.clone();
+                    self.editing_id = Some(id);
+                    self.delete_confirm_id = None;
+                }
+            }
+            Message::EditChanged(value) => {
+                self.editing_title = value;
+            }
+            Message::SaveEdit => {
+                if let Some(editing_id) = self.editing_id.clone() {
+                    let title = self.editing_title.trim().to_string();
+                    if !title.is_empty() {
+                        if let Some(task) = self.data.tasks.iter_mut().find(|t| t.id == editing_id) {
+                            task.title = title;
+                            self.persist();
+                        }
+                        self.editing_id = None;
+                        self.editing_title.clear();
+                    }
+                }
+            }
+            Message::CancelEdit => {
+                self.editing_id = None;
+                self.editing_title.clear();
+            }
+            Message::RequestDelete(id) => {
+                self.delete_confirm_id = Some(id);
+                self.editing_id = None;
+                self.editing_title.clear();
+            }
+            Message::ConfirmDelete(id) => {
+                self.data.tasks.retain(|t| t.id != id);
+                if self.delete_confirm_id.as_deref() == Some(id.as_str()) {
+                    self.delete_confirm_id = None;
+                }
+                if self.editing_id.as_deref() == Some(id.as_str()) {
+                    self.editing_id = None;
+                    self.editing_title.clear();
+                }
+                self.persist();
+            }
+            Message::CancelDelete => {
+                self.delete_confirm_id = None;
+            }
+            Message::ToggleShowDone => {
+                self.show_done = !self.show_done;
             }
             Message::ToggleContextPage(context_page) => {
                 if self.context_page == context_page {
