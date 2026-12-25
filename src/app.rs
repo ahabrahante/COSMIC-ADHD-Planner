@@ -29,6 +29,9 @@ pub struct AppModel {
     editing_title: String,
     delete_confirm_id: Option<String>,
     show_done: bool,
+    planning_id: Option<String>,
+    planning_start: String,
+    planning_end: String,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -50,6 +53,12 @@ pub enum Message {
     ConfirmDelete(String),
     CancelDelete,
     ToggleShowDone,
+    StartPlan(String),
+    PlanStartChanged(String),
+    PlanEndChanged(String),
+    SavePlan,
+    CancelPlan,
+    ClearPlan(String),
 }
 
 impl menu::Action for MenuAction {
@@ -124,6 +133,9 @@ impl cosmic::Application for AppModel {
             editing_title: String::new(),
             delete_confirm_id: None,
             show_done: false,
+            planning_id: None,
+            planning_start: String::new(),
+            planning_end: String::new(),
         };
 
         let command = app.update_title();
@@ -166,8 +178,14 @@ impl cosmic::Application for AppModel {
                 self.delete_confirm_id.as_deref(),
                 self.show_done,
             ),
-            Page::Today => crate::pages::today::view(&self.data.tasks, today_iso().as_str()),
-            Page::Planner => crate::pages::planner::view(&self.data.tasks, &self.data.settings),
+            Page::Today => crate::pages::today::view(
+                &self.data.tasks,
+                today_iso().as_str(),
+                self.planning_id.as_deref(),
+                &self.planning_start,
+                &self.planning_end,
+            ),
+            Page::Planner => crate::pages::planner::view(&self.data.tasks, &self.data.settings, today_iso().as_str()),
         };
 
         let mut col = widget::column::with_capacity(2).spacing(cosmic::theme::spacing().space_s);
@@ -277,6 +295,68 @@ impl cosmic::Application for AppModel {
             }
             Message::ToggleShowDone => {
                 self.show_done = !self.show_done;
+            }
+            Message::StartPlan(id) => {
+                if let Some(task) = self.data.tasks.iter().find(|t| t.id == id) {
+                    self.planning_id = Some(id);
+                    self.planning_start = task.planned_start.clone().unwrap_or_default();
+                    self.planning_end = task.planned_end.clone().unwrap_or_default();
+                    self.delete_confirm_id = None;
+                    self.editing_id = None;
+                    self.editing_title.clear();
+                    self.status.clear();
+                }
+            }
+            Message::PlanStartChanged(value) => {
+                self.planning_start = value;
+            }
+            Message::PlanEndChanged(value) => {
+                self.planning_end = value;
+            }
+            Message::SavePlan => {
+                if let Some(planning_id) = self.planning_id.clone() {
+                    let start = self.planning_start.trim().to_string();
+                    let end = self.planning_end.trim().to_string();
+                    if !crate::model::settings::is_hhmm(&start) || !crate::model::settings::is_hhmm(&end) {
+                        self.status = fl!("invalid-time");
+                    } else if end <= start {
+                        self.status = fl!("end-before-start");
+                    } else {
+                        let has_overlap = self.data.tasks.iter().any(|t| {
+                            t.id != planning_id
+                                && t.selected_for_date.as_deref() == Some(today_iso().as_str())
+                                && !t.is_done
+                                && t.planned_start.as_deref().zip(t.planned_end.as_deref()).is_some_and(|(s,e)| start < e.to_string() && end > s.to_string())
+                        });
+                        if let Some(task) = self.data.tasks.iter_mut().find(|t| t.id == planning_id) {
+                            task.selected_for_date = Some(today_iso());
+                            task.planned_start = Some(start);
+                            task.planned_end = Some(end);
+                            self.persist();
+                        }
+                        self.planning_id = None;
+                        self.planning_start.clear();
+                        self.planning_end.clear();
+                        self.status = if has_overlap { fl!("overlap-warning") } else { String::new() };
+                    }
+                }
+            }
+            Message::CancelPlan => {
+                self.planning_id = None;
+                self.planning_start.clear();
+                self.planning_end.clear();
+            }
+            Message::ClearPlan(id) => {
+                if let Some(task) = self.data.tasks.iter_mut().find(|t| t.id == id) {
+                    task.planned_start = None;
+                    task.planned_end = None;
+                    self.persist();
+                }
+                if self.planning_id.as_deref() == Some(id.as_str()) {
+                    self.planning_id = None;
+                    self.planning_start.clear();
+                    self.planning_end.clear();
+                }
             }
             Message::ToggleContextPage(context_page) => {
                 if self.context_page == context_page {

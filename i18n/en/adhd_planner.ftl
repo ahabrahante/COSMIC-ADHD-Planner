@@ -32,13 +32,24 @@ today-title = Today
 today-empty = No tasks selected for today. Pick some from Integral.
 today-count = Today
 planned-count = Planned
+unplanned-count = Unplanned
 remove-from-today = Remove from Today
 status-done = done
 status-planned = planned
 status-pending = pending
+set-time = Set time
+clear-time = Clear time
+time-start-placeholder = Start HH:MM
+time-end-placeholder = End HH:MM
+invalid-time = Use HH:MM (24h). Example: 09:30
+end-before-start = End time must be after start time.
+overlap-warning = Saved, but this time overlaps another task.
 
 planner-title = Planner
-planner-placeholder = Planner view is ready for Milestone 3 (time blocks and ordering).
+planner-empty = No planned tasks yet. Set a start/end time in Today.
+unscheduled-title = Not scheduled
+all-scheduled = All today tasks have a time.
+overlap-badge = overlaps
 planning-time-label = Planning time
 reminder-label = Reminder
 
