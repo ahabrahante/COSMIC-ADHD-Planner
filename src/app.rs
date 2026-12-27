@@ -6,11 +6,12 @@ use crate::model::storage::{self, DataFile};
 use crate::model::task::Task as TodoTask;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::alignment::{Horizontal, Vertical};
-use cosmic::iced::{time, Length, Subscription};
+use cosmic::iced::{time, Alignment, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, icon, menu, nav_bar};
 use chrono::TimeZone;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration as StdDuration;
 use tokio::task::JoinHandle;
 
@@ -40,6 +41,7 @@ pub struct AppModel {
     planning_timer_done: bool,
     planning_time_draft: String,
     reminder_handles: Vec<JoinHandle<()>>,
+    pending_import: Option<DataFile>,
 }
 
 const PLANNING_SECONDS: u32 = 600;
@@ -111,6 +113,12 @@ pub enum Message {
     SavePlanningTime,
     ToggleNotificationsEnabled,
     SetReminderMinutes(u8),
+    ExportRequested,
+    ExportFinished(Result<PathBuf, String>),
+    ImportRequested,
+    ImportFileSelected(Result<PathBuf, String>),
+    ImportCancelled,
+    ImportConfirmed,
 }
 
 impl menu::Action for MenuAction {
@@ -193,6 +201,7 @@ impl cosmic::Application for AppModel {
             planning_timer_done: false,
             planning_time_draft: String::new(),
             reminder_handles: Vec::new(),
+            pending_import: None,
         };
 
         app.planning_time_draft = app.data.settings.planning_time.clone();
@@ -257,8 +266,15 @@ impl cosmic::Application for AppModel {
             ),
         };
 
-        let mut col = widget::column::with_capacity(2).spacing(cosmic::theme::spacing().space_s);
+        let mut col = widget::column::with_capacity(4).spacing(cosmic::theme::spacing().space_s);
         col = col.push(content);
+        if self.pending_import.is_some() {
+            let mut row = widget::row::with_capacity(3).spacing(cosmic::theme::spacing().space_s).align_y(Alignment::Center);
+            row = row.push(widget::text::body(fl!("import-confirm-needed")));
+            row = row.push(widget::button::destructive(fl!("import-confirm")).on_press(Message::ImportConfirmed));
+            row = row.push(widget::button::standard(fl!("cancel")).on_press(Message::ImportCancelled));
+            col = col.push(row);
+        }
         if !self.status.is_empty() {
             col = col.push(widget::text::caption(self.status.as_str()));
         }
@@ -491,6 +507,95 @@ impl cosmic::Application for AppModel {
                 self.data.settings.reminder_minutes_before = if minutes == 15 { 15 } else { 10 };
                 self.persist();
                 self.reschedule_reminders();
+            }
+            Message::ExportRequested => {
+                let data = self.data.clone();
+                return cosmic::task::future(async move {
+                    let result = async {
+                        let dialog = cosmic::dialog::file_chooser::save::Dialog::new()
+                            .title(fl!("export-dialog-title"))
+                            .file_name("adhd-planner-export.json".to_string())
+                            .filter(cosmic::dialog::file_chooser::FileFilter::new("JSON").glob("*.json"));
+                        match dialog.save_file().await {
+                            Ok(response) => {
+                                let Some(url) = response.url() else { return Err("cancelled".to_string()); };
+                                let path = url.to_file_path().map_err(|_| "invalid-path".to_string())?;
+                                storage::export_to(&path, &data)?;
+                                Ok(path)
+                            }
+                            Err(cosmic::dialog::file_chooser::Error::Cancelled) => Err("cancelled".to_string()),
+                            Err(e) => Err(format!("{e}")),
+                        }
+                    }
+                    .await;
+                    cosmic::Action::App(Message::ExportFinished(result))
+                });
+            }
+            Message::ExportFinished(result) => {
+                match result {
+                    Ok(path) => {
+                        self.status = format!("{} {}", fl!("export-success"), path.display());
+                    }
+                    Err(err) if err == "cancelled" => {
+                        self.status = fl!("export-cancelled");
+                    }
+                    Err(err) => {
+                        eprintln!("adhd-planner: export error: {err}");
+                        self.status = fl!("export-error");
+                    }
+                }
+            }
+            Message::ImportRequested => {
+                return cosmic::task::future(async move {
+                    let result = async {
+                        let dialog = cosmic::dialog::file_chooser::open::Dialog::new()
+                            .title(fl!("import-dialog-title"))
+                            .filter(cosmic::dialog::file_chooser::FileFilter::new("JSON").glob("*.json"));
+                        match dialog.open_file().await {
+                            Ok(response) => {
+                                let path = response.url().to_file_path().map_err(|_| "invalid-path".to_string())?;
+                                Ok(path)
+                            }
+                            Err(cosmic::dialog::file_chooser::Error::Cancelled) => Err("cancelled".to_string()),
+                            Err(e) => Err(format!("{e}")),
+                        }
+                    }
+                    .await;
+                    cosmic::Action::App(Message::ImportFileSelected(result))
+                });
+            }
+            Message::ImportFileSelected(result) => {
+                match result {
+                    Ok(path) => match storage::import_from(&path) {
+                        Ok(data) => {
+                            self.pending_import = Some(data);
+                            self.status = fl!("import-confirm-needed");
+                        }
+                        Err(err) => {
+                            eprintln!("adhd-planner: import error: {err}");
+                            self.status = fl!("import-error");
+                        }
+                    },
+                    Err(err) if err == "cancelled" => {
+                        self.status = fl!("import-cancelled");
+                    }
+                    Err(err) => {
+                        eprintln!("adhd-planner: import select error: {err}");
+                        self.status = fl!("import-error");
+                    }
+                }
+            }
+            Message::ImportCancelled => {
+                self.pending_import = None;
+                self.status = fl!("import-cancelled");
+            }
+            Message::ImportConfirmed => {
+                if let Some(data) = self.pending_import.take() {
+                    self.data = data;
+                    self.persist();
+                    self.planning_time_draft = self.data.settings.planning_time.clone();
+                    self.status = fl!("import-success");
+                }
             }
             Message::ToggleContextPage(context_page) => {
                 if self.context_page == context_page {

@@ -153,6 +153,12 @@ pub fn view<'a>(
     notif_row = notif_row.push(widget::button::standard("15 min").on_press(Message::SetReminderMinutes(15)));
     col = col.push(notif_row);
 
+    let mut data_row = widget::row::with_capacity(3).spacing(space_s).align_y(Alignment::Center);
+    data_row = data_row.push(widget::text::body(format!("{}:", fl!("data-label"))));
+    data_row = data_row.push(widget::button::standard(fl!("export-data")).on_press(Message::ExportRequested));
+    data_row = data_row.push(widget::button::standard(fl!("import-data")).on_press(Message::ImportRequested));
+    col = col.push(data_row);
+
     col = col.push(widget::text::caption(format!(
         "{}: {} min",
         fl!("reminder-label"),
