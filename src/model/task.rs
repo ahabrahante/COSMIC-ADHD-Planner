@@ -7,15 +7,16 @@ use serde::{Deserialize, Serialize};
 pub struct Task {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub estimated_minutes: Option<u32>,
     pub is_done: bool,
     pub created_at: String,
     pub completed_at: Option<String>,
     /// ISO date (YYYY-MM-DD) when selected for "Hoy"; None means only in Integral.
+    #[serde(default)]
     pub selected_for_date: Option<String>,
-    /// HH:MM 24h local time.
-    pub planned_start: Option<String>,
-    /// HH:MM 24h local time.
-    pub planned_end: Option<String>,
 }
 
 impl Task {
@@ -23,22 +24,24 @@ impl Task {
         Self {
             id: make_id(&created_at),
             title,
+            notes: None,
+            estimated_minutes: None,
             is_done: false,
             created_at,
             completed_at: None,
             selected_for_date: None,
-            planned_start: None,
-            planned_end: None,
         }
     }
 }
 
-fn make_id(created_at: &str) -> String {
-    // Simple unique-enough local id: timestamp + counter-free suffix from nanos if present.
-    // For MVP we also append a random-ish value from the process clock.
+pub fn make_id(seed: &str) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    format!("{}-{}", created_at.replace([':', '-', '.', 'T', 'Z', '+'], ""), nanos)
+    let clean: String = seed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    format!("{}-{}-{}", clean, nanos, std::process::id())
 }

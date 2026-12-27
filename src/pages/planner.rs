@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::app::Message;
+use crate::app::{Message, BlockFormState};
 use crate::fl;
-use crate::model::settings::Settings;
-use crate::model::task::Task;
+use crate::model::{block::{BlockKind, PlannerBlock}, settings::Settings, task::Task};
 use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
 use cosmic::widget;
 
 pub fn view<'a>(
     tasks: &'a [Task],
+    blocks: &'a [PlannerBlock],
     settings: &'a Settings,
     today: &str,
     timer_seconds_left: u32,
@@ -17,50 +17,31 @@ pub fn view<'a>(
     timer_done: bool,
     status: &'a str,
     planning_time_draft: &'a str,
+    block_form: Option<&'a BlockFormState>,
+    confirm_delete_block_id: Option<&'a str>,
 ) -> Element<'a, Message> {
+    let now_hhmm = chrono::Local::now().format("%H:%M").to_string();
+    let now_hhmm = now_hhmm.as_str();
     let space_m = cosmic::theme::spacing().space_m;
     let space_s = cosmic::theme::spacing().space_s;
 
-    let mut col = widget::column::with_capacity(14)
-        .spacing(space_m)
-        .width(Length::Fill);
-
+    let mut col = widget::column::with_capacity(20).spacing(space_m).width(Length::Fill);
     col = col.push(widget::text::title1(fl!("planner-title")));
 
-    // Planning session (10 minutes)
+    // Planning session
     col = col.push(widget::text::title3(fl!("planning-session-title")));
-    col = col.push(widget::text::body(format!(
-        "{} {} · {} {}",
-        fl!("planning-time-label"),
-        settings.planning_time,
-        fl!("session-length-label"),
-        "10:00"
-    )));
+    col = col.push(widget::text::body(format!("{} {} · {} 10:00", fl!("planning-time-label"), settings.planning_time, fl!("session-length-label"))));
 
-    let time_row = widget::row::with_capacity(3)
-        .spacing(space_s)
-        .align_y(Alignment::Center)
+    let time_row = widget::row::with_capacity(3).spacing(space_s).align_y(Alignment::Center)
         .push(widget::text::body(fl!("set-planning-time-label")))
-        .push(
-            widget::text_input("HH:MM", planning_time_draft)
-                .on_input(Message::PlanningTimeDraftChanged)
-                .on_submit(|_| Message::SavePlanningTime)
-                .width(Length::Fixed(110.0)),
-        )
+        .push(widget::text_input("HH:MM", planning_time_draft).on_input(Message::PlanningTimeDraftChanged).on_submit(|_| Message::SavePlanningTime).width(Length::Fixed(110.0)))
         .push(widget::button::standard(fl!("save")).on_press(Message::SavePlanningTime));
     col = col.push(time_row);
 
     let mins = timer_seconds_left / 60;
     let secs = timer_seconds_left % 60;
-    let timer_text = format!("{:02}:{:02}", mins, secs);
-    let timer_state = if timer_done {
-        fl!("timer-done")
-    } else if timer_running {
-        fl!("timer-running")
-    } else {
-        fl!("timer-paused")
-    };
-    col = col.push(widget::text::title2(format!("{}  ({})", timer_text, timer_state)));
+    let timer_state = if timer_done { fl!("timer-done") } else if timer_running { fl!("timer-running") } else { fl!("timer-paused") };
+    col = col.push(widget::text::title2(format!("{:02}:{:02}  ({})", mins, secs, timer_state)));
 
     let mut controls = widget::row::with_capacity(5).spacing(space_s).align_y(Alignment::Center);
     if !timer_running && timer_seconds_left == 600 && !timer_done {
@@ -86,51 +67,84 @@ pub fn view<'a>(
     }
 
     col = col.push(widget::divider::horizontal::default());
-    col = col.push(widget::text::title3(fl!("planned-blocks-title")));
+    col = col.push(widget::text::title3(fl!("agenda-title")));
 
-    // Show planning session as a block in the day (10 minutes).
+    // New block buttons
+    let mut new_row = widget::row::with_capacity(7).spacing(space_s).align_y(Alignment::Center);
+    new_row = new_row.push(widget::text::body(format!("{}:", fl!("new-block-label"))));
+    for kind in BlockKind::all_non_task() {
+        let label = match kind {
+            BlockKind::Appointment => fl!("kind-appointment"),
+            BlockKind::Work => fl!("kind-work"),
+            BlockKind::Meal => fl!("kind-meal"),
+            BlockKind::Selfcare => fl!("kind-selfcare"),
+            BlockKind::Recreation => fl!("kind-recreation"),
+            BlockKind::Other => fl!("kind-other"),
+            BlockKind::Task => fl!("kind-task"),
+        };
+        new_row = new_row.push(widget::button::standard(label).on_press(Message::NewBlock(kind.clone())));
+    }
+    col = col.push(new_row);
+
+    // Block form
+    if let Some(form) = block_form {
+        col = col.push(block_form_view(form));
+    }
+
+    // Build agenda items: planning session block + day blocks
+    let mut day_blocks: Vec<&PlannerBlock> = blocks.iter().filter(|b| b.date == today).collect();
+    day_blocks.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+
+    // Inject planning session as a virtual display row (not stored as PlannerBlock)
     let planning_end = add_minutes_hhmm(&settings.planning_time, 10).unwrap_or_else(|| settings.planning_time.clone());
-    col = col.push(
-        widget::container(
-            widget::row::with_capacity(2)
-                .spacing(space_s)
-                .align_y(Alignment::Center)
-                .push(widget::text::body(format!("{}–{}", settings.planning_time, planning_end)))
-                .push(widget::text::body(fl!("planning-session-block")).width(Length::Fill)),
-        )
-        .padding([8, 0, 8, 0])
-        .width(Length::Fill),
-    );
+    let mut display: Vec<AgendaRow> = Vec::new();
+    display.push(AgendaRow::PlanningSession { start: settings.planning_time.clone(), end: planning_end });
+    for b in &day_blocks {
+        display.push(AgendaRow::Block(*b));
+    }
+    display.sort_by(|a, b| a.start().cmp(b.start()).then(a.end().cmp(b.end())));
 
-    let mut planned: Vec<&Task> = tasks
-        .iter()
-        .filter(|t| t.selected_for_date.as_deref() == Some(today))
-        .filter(|t| t.planned_start.is_some() && t.planned_end.is_some())
-        .collect();
-    planned.sort_by(|a, b| a.planned_start.cmp(&b.planned_start).then(a.planned_end.cmp(&b.planned_end)));
+    // Determine current/next
+    let current_idx = display.iter().position(|r| r.start() <= now_hhmm && now_hhmm < r.end());
+    let next_idx = if current_idx.is_some() { None } else { display.iter().position(|r| r.start() > now_hhmm) };
 
-    if planned.is_empty() {
+    if display.is_empty() {
         col = col.push(widget::text::body(fl!("planner-empty")));
     } else {
-        let mut prev_end: Option<&str> = None;
-        for task in planned.iter() {
-            let start = task.planned_start.as_deref().unwrap_or("");
-            let end = task.planned_end.as_deref().unwrap_or("");
-            let overlaps = prev_end.is_some_and(|pe| start < pe);
-            col = col.push(planned_row(task, overlaps));
-            if prev_end.map(|pe| end > pe).unwrap_or(true) {
+        let mut prev_end: Option<String> = None;
+        for (i, row_item) in display.iter().enumerate() {
+            let start = row_item.start().to_string();
+            let end = row_item.end().to_string();
+            if let Some(pe) = prev_end.as_ref() {
+                if start > *pe {
+                    if let Some(gap) = minutes_between(pe, &start) {
+                        if gap >= 15 {
+                            col = col.push(gap_row(pe, &start));
+                        }
+                    }
+                }
+            }
+            let marker = if Some(i) == current_idx { Some(fl!("current-marker")) } else if Some(i) == next_idx { Some(fl!("next-marker")) } else { None };
+            match row_item {
+                AgendaRow::PlanningSession { start, end } => {
+                    col = col.push(planning_session_row(start, end, marker));
+                }
+                AgendaRow::Block(b) => {
+                    col = col.push(block_row(b, tasks, marker, confirm_delete_block_id));
+                }
+            }
+            if prev_end.as_ref().map(|pe| end.as_str() > pe.as_str()).unwrap_or(true) {
                 prev_end = Some(end);
             }
         }
     }
 
-    let mut unscheduled: Vec<&Task> = tasks
-        .iter()
+    // Unscheduled today tasks
+    let mut unscheduled: Vec<&Task> = tasks.iter()
         .filter(|t| t.selected_for_date.as_deref() == Some(today))
-        .filter(|t| t.planned_start.is_none() || t.planned_end.is_none())
+        .filter(|t| !blocks.iter().any(|b| b.kind == BlockKind::Task && b.task_id.as_deref() == Some(t.id.as_str()) && b.date == today))
         .collect();
     unscheduled.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-
     col = col.push(widget::text::title3(fl!("unscheduled-title")));
     if unscheduled.is_empty() {
         col = col.push(widget::text::caption(fl!("all-scheduled")));
@@ -139,12 +153,13 @@ pub fn view<'a>(
             let mut row = widget::row::with_capacity(3).spacing(space_s).align_y(Alignment::Center);
             row = row.push(widget::text::body(&task.title).width(Length::Fill));
             if !task.is_done {
-                row = row.push(widget::button::standard(fl!("set-time")).on_press(Message::StartPlan(task.id.clone())));
+                row = row.push(widget::button::standard(fl!("schedule-in-agenda")).on_press(Message::StartPlan(task.id.clone())));
             }
             col = col.push(row);
         }
     }
 
+    // Notifications settings
     let notif_label = if settings.notifications_enabled { fl!("notifications-on") } else { fl!("notifications-off") };
     let mut notif_row = widget::row::with_capacity(4).spacing(space_s).align_y(Alignment::Center);
     notif_row = notif_row.push(widget::text::body(format!("{}:", fl!("notifications-label"))));
@@ -159,41 +174,137 @@ pub fn view<'a>(
     data_row = data_row.push(widget::button::standard(fl!("import-data")).on_press(Message::ImportRequested));
     col = col.push(data_row);
 
-    col = col.push(widget::text::caption(format!(
-        "{}: {} min",
-        fl!("reminder-label"),
-        settings.reminder_minutes_before
-    )));
-
+    col = col.push(widget::text::caption(format!("{}: {} min", fl!("reminder-label"), settings.reminder_minutes_before)));
     col.into()
+}
+
+enum AgendaRow<'a> {
+    PlanningSession { start: String, end: String },
+    Block(&'a PlannerBlock),
+}
+impl<'a> AgendaRow<'a> {
+    fn start(&self) -> &str { match self { AgendaRow::PlanningSession { start, .. } => start, AgendaRow::Block(b) => &b.start } }
+    fn end(&self) -> &str { match self { AgendaRow::PlanningSession { end, .. } => end, AgendaRow::Block(b) => &b.end } }
+}
+
+fn block_form_view<'a>(form: &'a BlockFormState) -> Element<'a, Message> {
+    let space_s = cosmic::theme::spacing().space_s;
+    let mut col = widget::column::with_capacity(6).spacing(space_s).padding(8);
+    let title = if form.editing_block_id.is_some() { fl!("edit-block-title") } else { fl!("new-block-title") };
+    col = col.push(widget::text::title4(title));
+
+    let mut kind_row = widget::row::with_capacity(8).spacing(space_s).align_y(Alignment::Center);
+    kind_row = kind_row.push(widget::text::body(format!("{}:", fl!("block-kind-label"))));
+    for kind in BlockKind::all_non_task() {
+        let text = match kind {
+            BlockKind::Appointment => fl!("kind-appointment"),
+            BlockKind::Work => fl!("kind-work"),
+            BlockKind::Meal => fl!("kind-meal"),
+            BlockKind::Selfcare => fl!("kind-selfcare"),
+            BlockKind::Recreation => fl!("kind-recreation"),
+            BlockKind::Other => fl!("kind-other"),
+            BlockKind::Task => fl!("kind-task"),
+        };
+        let label = if form.kind == *kind { format!("[{}]", text) } else { text };
+        kind_row = kind_row.push(widget::button::standard(label).on_press(Message::BlockFormKindChanged(kind.clone())));
+    }
+    col = col.push(kind_row);
+
+    col = col.push(widget::text_input(fl!("block-title-placeholder"), &form.title).on_input(Message::BlockFormTitleChanged).width(Length::Fill));
+    let mut time_row = widget::row::with_capacity(4).spacing(space_s).align_y(Alignment::Center);
+    time_row = time_row.push(widget::text_input(fl!("time-start-placeholder"), &form.start).on_input(Message::BlockFormStartChanged).width(Length::Fixed(100.0)));
+    time_row = time_row.push(widget::text_input(fl!("time-end-placeholder"), &form.end).on_input(Message::BlockFormEndChanged).width(Length::Fixed(100.0)));
+    let remind_label = if form.remind { fl!("remind-on") } else { fl!("remind-off") };
+    time_row = time_row.push(widget::button::standard(remind_label).on_press(Message::BlockFormToggleRemind));
+    col = col.push(time_row);
+    col = col.push(widget::text_input(fl!("notes-placeholder"), &form.notes).on_input(Message::BlockFormNotesChanged).width(Length::Fill));
+
+    let mut actions = widget::row::with_capacity(2).spacing(space_s);
+    actions = actions.push(widget::button::suggested(fl!("save")).on_press(Message::SaveBlockForm));
+    actions = actions.push(widget::button::standard(fl!("cancel")).on_press(Message::CancelBlockForm));
+    col = col.push(actions);
+    widget::container(col).width(Length::Fill).into()
+}
+
+fn planning_session_row<'a>(start: &str, end: &str, marker: Option<String>) -> Element<'a, Message> {
+    let space_s = cosmic::theme::spacing().space_s;
+    let mut row = widget::row::with_capacity(4).spacing(space_s).align_y(Alignment::Center);
+    row = row.push(widget::text::body(format!("{start}–{end}")));
+    row = row.push(widget::text::body(fl!("planning-session-block")).width(Length::Fill));
+    if let Some(m) = marker { row = row.push(widget::text::caption(m)); }
+    widget::container(row).padding([8, 0, 8, 0]).width(Length::Fill).into()
+}
+
+fn block_row<'a>(block: &'a PlannerBlock, tasks: &'a [Task], marker: Option<String>, confirm_delete_block_id: Option<&'a str>) -> Element<'a, Message> {
+    let space_s = cosmic::theme::spacing().space_s;
+    let mut row = widget::row::with_capacity(8).spacing(space_s).align_y(Alignment::Center);
+    row = row.push(widget::text::body(format!("{}–{}", block.start, block.end)));
+    let mut title = block.title.clone();
+    if block.kind == BlockKind::Task {
+        if let Some(task) = tasks.iter().find(|t| Some(t.id.as_str()) == block.task_id.as_deref()) {
+            title = task.title.clone();
+            if task.is_done { title = format!("✓ {title}"); }
+        }
+    } else if block.is_done {
+        title = format!("✓ {title}");
+    }
+    row = row.push(widget::text::body(title).width(Length::Fill));
+    row = row.push(widget::text::caption(match block.kind {
+        BlockKind::Task => fl!("kind-task"),
+        BlockKind::Appointment => fl!("kind-appointment"),
+        BlockKind::Work => fl!("kind-work"),
+        BlockKind::Meal => fl!("kind-meal"),
+        BlockKind::Selfcare => fl!("kind-selfcare"),
+        BlockKind::Recreation => fl!("kind-recreation"),
+        BlockKind::Other => fl!("kind-other"),
+    }));
+    if let Some(m) = marker { row = row.push(widget::text::caption(m)); }
+
+    if block.kind == BlockKind::Task {
+        if let Some(task_id) = block.task_id.clone() {
+            let task_done = tasks.iter().find(|t| t.id == task_id).map(|t| t.is_done).unwrap_or(false);
+            if !task_done {
+                row = row.push(widget::button::standard(fl!("mark-done")).on_press(Message::ToggleDone(task_id.clone())));
+            }
+            row = row.push(widget::button::standard(fl!("schedule-in-agenda")).on_press(Message::StartPlan(task_id.clone())));
+            if confirm_delete_block_id == Some(block.id.as_str()) {
+                row = row.push(widget::text::caption(fl!("confirm-remove-task-block")));
+                row = row.push(widget::button::destructive(fl!("remove-block")).on_press(Message::ConfirmDeleteBlock(block.id.clone())));
+                row = row.push(widget::button::standard(fl!("cancel")).on_press(Message::CancelDeleteBlock));
+            } else {
+                row = row.push(widget::button::standard(fl!("remove-block")).on_press(Message::RequestDeleteBlock(block.id.clone())));
+            }
+        }
+    } else {
+        row = row.push(widget::button::standard(if block.is_done { fl!("mark-undone") } else { fl!("mark-done") }).on_press(Message::ToggleBlockDone(block.id.clone())));
+        row = row.push(widget::button::standard(fl!("edit")).on_press(Message::EditBlock(block.id.clone())));
+        if confirm_delete_block_id == Some(block.id.as_str()) {
+            row = row.push(widget::text::caption(fl!("confirm-delete-block")));
+            row = row.push(widget::button::destructive(fl!("delete")).on_press(Message::ConfirmDeleteBlock(block.id.clone())));
+            row = row.push(widget::button::standard(fl!("cancel")).on_press(Message::CancelDeleteBlock));
+        } else {
+            row = row.push(widget::button::standard(fl!("delete")).on_press(Message::RequestDeleteBlock(block.id.clone())));
+        }
+    }
+    widget::container(row).padding([8, 0, 8, 0]).width(Length::Fill).into()
+}
+
+fn gap_row<'a>(start: &str, end: &str) -> Element<'a, Message> {
+    widget::container(widget::text::caption(format!("{} {start}–{end}", fl!("free-gap"))))
+        .padding([4, 0, 4, 0]).width(Length::Fill).into()
 }
 
 fn add_minutes_hhmm(hhmm: &str, minutes: u32) -> Option<String> {
     let (h, m) = hhmm.split_once(':')?;
-    let h: u32 = h.parse().ok()?;
-    let m: u32 = m.parse().ok()?;
+    let h: u32 = h.parse().ok()?; let m: u32 = m.parse().ok()?;
     if h > 23 || m > 59 { return None; }
     let total = (h * 60 + m + minutes) % (24 * 60);
     Some(format!("{:02}:{:02}", total / 60, total % 60))
 }
 
-fn planned_row<'a>(task: &'a Task, overlaps: bool) -> Element<'a, Message> {
-    let space_s = cosmic::theme::spacing().space_s;
-    let start = task.planned_start.as_deref().unwrap_or("");
-    let end = task.planned_end.as_deref().unwrap_or("");
-    let mut row = widget::row::with_capacity(6).spacing(space_s).align_y(Alignment::Center);
-
-    row = row.push(widget::text::body(format!("{start}–{end}")));
-    let title = if task.is_done { format!("✓ {}", task.title) } else { task.title.clone() };
-    row = row.push(widget::text::body(title).width(Length::Fill));
-    if overlaps {
-        row = row.push(widget::text::caption(fl!("overlap-badge")));
-    }
-    if !task.is_done {
-        row = row.push(widget::button::standard(fl!("set-time")).on_press(Message::StartPlan(task.id.clone())));
-        row = row.push(widget::button::standard(fl!("clear-time")).on_press(Message::ClearPlan(task.id.clone())));
-        row = row.push(widget::button::standard(fl!("mark-done")).on_press(Message::ToggleDone(task.id.clone())));
-    }
-
-    widget::container(row).padding([8, 0, 8, 0]).width(Length::Fill).into()
+fn minutes_between(start: &str, end: &str) -> Option<i32> {
+    let (sh, sm) = start.split_once(':')?; let (eh, em) = end.split_once(':')?;
+    let s: i32 = sh.parse::<i32>().ok()? * 60 + sm.parse::<i32>().ok()?;
+    let e: i32 = eh.parse::<i32>().ok()? * 60 + em.parse::<i32>().ok()?;
+    Some(e - s)
 }
