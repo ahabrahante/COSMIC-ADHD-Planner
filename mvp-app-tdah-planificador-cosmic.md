@@ -1,3 +1,6 @@
+> Nota: este documento fue enmendado por `mvp-app-tdah-planificador-cosmic-v2-agenda.md`.
+> En caso de conflicto prevalece la enmienda.
+
 # MVP — App de planificación para TDAH
 
 Documento para desarrollar la primera versión con OpenCode.
